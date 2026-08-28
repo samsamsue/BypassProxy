@@ -225,13 +225,22 @@ def convert(proxy):
         }
         if proxy.get("flow"):
             outbound["flow"] = proxy["flow"]
-        if proxy.get("network") == "ws":
+        network = str(proxy.get("network") or "tcp").lower()
+        if network == "ws":
             ws = proxy.get("ws-opts") or {}
             transport = {"type": "ws"}
             if ws.get("path"):
                 transport["path"] = ws["path"]
             if ws.get("headers"):
                 transport["headers"] = {str(k): str(v) for k, v in ws["headers"].items()}
+            outbound["transport"] = transport
+        elif network == "xhttp":
+            xhttp = proxy.get("xhttp-opts") or {}
+            transport = {"type": "xhttp"}
+            if xhttp.get("path"):
+                transport["path"] = str(xhttp["path"])
+            if xhttp.get("mode"):
+                transport["mode"] = str(xhttp["mode"])
             outbound["transport"] = transport
         return outbound
     if typ == "vmess":

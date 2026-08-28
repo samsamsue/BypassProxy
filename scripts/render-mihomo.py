@@ -92,6 +92,9 @@ def tls_fields(node: dict) -> dict:
         result["servername"] = tls["server_name"]
     if tls.get("insecure"):
         result["skip-cert-verify"] = True
+    utls = tls.get("utls") or {}
+    if utls.get("fingerprint"):
+        result["client-fingerprint"] = utls["fingerprint"]
     reality = tls.get("reality") or {}
     if reality.get("enabled"):
         result["reality-opts"] = {
@@ -116,6 +119,13 @@ def transport_fields(node: dict) -> dict:
         return {"network": "grpc", "grpc-opts": {"grpc-service-name": transport.get("service_name", "")}}
     if kind == "http":
         return {"network": "h2", "h2-opts": {"path": transport.get("path", ""), "host": transport.get("host", [])}}
+    if kind == "xhttp":
+        opts = {}
+        if transport.get("path"):
+            opts["path"] = transport["path"]
+        if transport.get("mode"):
+            opts["mode"] = transport["mode"]
+        return {"network": "xhttp", "xhttp-opts": opts}
     return {}
 
 
