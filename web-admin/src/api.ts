@@ -1,8 +1,21 @@
 import type { ActionDialogState, SubscriptionItem } from "./types";
 
-export const TOKEN_KEY = "bypassproxy_admin_secret";
-export const DELAY_CACHE_KEY = "bypassproxy_node_delays";
+export const TOKEN_KEY = "bypassproxy-admin-secret";
+const LEGACY_TOKEN_KEY = "bypassproxy_admin_secret";
+export const DELAY_CACHE_KEY = "bypassproxy-node-delays";
+const LEGACY_DELAY_CACHE_KEY = "bypassproxy_node_delays";
 export const FAV_NODES_KEY = "bp_fav_nodes_v1";
+
+export function getStoredToken(): string {
+  const cur = localStorage.getItem(TOKEN_KEY);
+  if (cur) return cur;
+  const legacy = localStorage.getItem(LEGACY_TOKEN_KEY) || "";
+  if (legacy) {
+    localStorage.setItem(TOKEN_KEY, legacy);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+  }
+  return legacy;
+}
 
 export const PREFERRED_REGION_ORDER = [
   "🇭🇰 香港",
@@ -21,7 +34,7 @@ export const PREFERRED_REGION_ORDER = [
 export const SCENE_GROUP_NAMES = ["🤖 AI 服务", "🎬 海外流媒体"];
 
 export function authHeaders(): Record<string, string> {
-  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const token = getStoredToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -60,7 +73,7 @@ export async function apiFetch<T = Record<string, unknown>>(
 
 export function loadDelayCache(): Record<string, number | null> {
   try {
-    const raw = JSON.parse(localStorage.getItem(DELAY_CACHE_KEY) || "{}");
+    const raw = JSON.parse(localStorage.getItem(DELAY_CACHE_KEY) || localStorage.getItem(LEGACY_DELAY_CACHE_KEY) || "{}");
     return raw && typeof raw === "object" ? raw : {};
   } catch {
     return {};

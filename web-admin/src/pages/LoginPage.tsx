@@ -20,10 +20,10 @@ export function LoginPage({ onLogin }: { onLogin: () => void }) {
         method: "POST",
         body: JSON.stringify({ secret }),
       });
-      if (!res.ok || !res.token) {
+      if (!res.ok) {
         throw new Error(res.error || "密钥不正确");
       }
-      localStorage.setItem(TOKEN_KEY, res.token);
+      localStorage.setItem(TOKEN_KEY, res.token || secret.trim());
       onLogin();
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败");

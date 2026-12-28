@@ -2,7 +2,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { cn } from "@/lib";
-import { TOKEN_KEY, apiFetch, authHeaders } from "@/api";
+import { TOKEN_KEY, apiFetch, authHeaders, getStoredToken } from "@/api";
 import {
   ActionDialog,
   ErrorBanner,
@@ -59,7 +59,7 @@ function routeUrl(r: AppRoute): string {
 }
 
 function App() {
-  const [authed, setAuthed] = React.useState(() => Boolean(localStorage.getItem(TOKEN_KEY)));
+  const [authed, setAuthed] = React.useState(() => Boolean(getStoredToken()));
   const [status, setStatus] = React.useState<SystemStatus | null>(null);
   const [subscriptions, setSubscriptions] = React.useState<SubscriptionItem[]>([]);
   const [dialog, setDialog] = React.useState<ActionDialogState>({
