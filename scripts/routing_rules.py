@@ -8,15 +8,22 @@ from pathlib import Path
 
 REGION_DEFINITIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("🇭🇰 香港", re.compile(r"(?:香港|深港|港|\bHK\b|Hong\s*Kong|🇭🇰)", re.IGNORECASE)),
+    ("🇹🇼 台湾", re.compile(r"(?:台湾|台灣|台北|台中|高雄|彰化|Hinet|\bTW\b|Taiwan|🇹🇼)", re.IGNORECASE)),
     ("🇸🇬 新加坡", re.compile(r"(?:新加坡|狮城|坡|\bSG\b|Singapore|🇸🇬)", re.IGNORECASE)),
     ("🇯🇵 日本", re.compile(r"(?:日本|东京|大阪|埼玉|\bJP\b|Japan|🇯🇵)", re.IGNORECASE)),
-    ("🇺🇸 美国", re.compile(r"(?:美国|洛杉矶|圣何塞|西雅图|纽约|达拉斯|芝加哥|\bUSA?\b|United\s*States|🇺🇸)", re.IGNORECASE)),
+    ("🇰🇷 韩国", re.compile(r"(?:韩国|韓國|首尔|春川|\bKR\b|Korea|🇰🇷)", re.IGNORECASE)),
+    ("🇺🇸 美国", re.compile(r"(?:美国|洛杉矶|圣何塞|西雅图|纽约|达拉斯|芝加哥|硅谷|\bUSA?\b|United\s*States|🇺🇸)", re.IGNORECASE)),
+    ("🇬🇧 英国", re.compile(r"(?:英国|伦敦|\bUK\b|\bGB\b|Britain|United\s*Kingdom|🇬🇧)", re.IGNORECASE)),
+    ("🇩🇪 德国", re.compile(r"(?:德国|法兰克福|\bDE\b|Germany|🇩🇪)", re.IGNORECASE)),
+    ("🇫🇷 法国", re.compile(r"(?:法国|巴黎|\bFR\b|France|🇫🇷)", re.IGNORECASE)),
+    ("🇨🇦 加拿大", re.compile(r"(?:加拿大|多伦多|温哥华|\bCA\b|Canada|🇨🇦)", re.IGNORECASE)),
+    ("🇦🇺 澳大利亚", re.compile(r"(?:澳大利亚|澳洲|悉尼|墨尔本|\bAU\b|Australia|🇦🇺)", re.IGNORECASE)),
 )
 
 AI_GROUP_NAME = "🤖 AI 服务"
 STREAM_GROUP_NAME = "🎬 海外流媒体"
-AI_PREFERRED_REGIONS = ("🇺🇸 美国", "🇸🇬 新加坡", "🇯🇵 日本")
-STREAM_PREFERRED_REGIONS = ("🇭🇰 香港", "🇸🇬 新加坡", "🇯🇵 日本", "🇺🇸 美国")
+AI_PREFERRED_REGIONS = ("🇺🇸 美国", "🇸🇬 新加坡", "🇯🇵 日本", "🇹🇼 台湾", "🇰🇷 韩国", "🇬🇧 英国", "🇩🇪 德国")
+STREAM_PREFERRED_REGIONS = ("🇭🇰 香港", "🇹🇼 台湾", "🇸🇬 新加坡", "🇯🇵 日本", "🇺🇸 美国", "🇰🇷 韩国", "🇬🇧 英国")
 
 AI_DOMAINS = (
     "openai.com",
