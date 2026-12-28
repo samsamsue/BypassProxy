@@ -1,3 +1,4 @@
+import { TrafficSplitCard } from "@/components/TrafficSplitCard";
 import * as React from "react";
 import { Activity, GitBranch, Globe, MonitorSmartphone, Search, Zap } from "lucide-react";
 import { cn } from "@/lib";
@@ -202,8 +203,6 @@ export function RoutingPage({
   const devCnt = (status?.lanDevices || []).length;
   const pBytes = ts?.todayProxyBytes || 0;
   const dBytes = ts?.todayDirectBytes || 0;
-  const tot = pBytes + dBytes || 1;
-  const pPct = Math.round((pBytes / tot) * 100);
 
   const cards = [
     {
@@ -259,19 +258,7 @@ export function RoutingPage({
         </div>
 
         {pBytes + dBytes > 0 ? (
-          <div className="bp-ratio-wrap mt-3">
-            <div className="flex items-center justify-between text-[11px] text-white/55">
-              <span>
-                代理 {formatBytes(pBytes)} ({pPct}%)
-              </span>
-              <span>
-                直连 {formatBytes(dBytes)} ({100 - pPct}%)
-              </span>
-            </div>
-            <div className="bp-ratio-track">
-              <div className="bp-ratio-fill" style={{ width: `${pPct}%` }} />
-            </div>
-          </div>
+          <TrafficSplitCard proxyBytes={pBytes} directBytes={dBytes} compact className="mt-3" />
         ) : null}
 
         {ex?.activeNode ? (

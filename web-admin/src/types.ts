@@ -154,7 +154,8 @@ export interface DeviceTrafficItem {
   totalBytes: number;
   upBps: number;
   downBps: number;
-  activeConnections: number;
+  activeConns?: number;
+  activeConnections?: number;
 }
 
 export interface RoutingLogItem {

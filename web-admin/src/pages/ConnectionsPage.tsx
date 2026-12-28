@@ -219,6 +219,8 @@ export function ConnectionsPage({
               <div className="grid gap-2">
                 {devices.map((d) => {
                   const pct = d.totalBytes > 0 ? Math.round((d.proxyBytes / d.totalBytes) * 100) : 0;
+                  const directPct = d.totalBytes > 0 ? 100 - pct : 0;
+                  const conns = d.activeConns ?? d.activeConnections ?? 0;
                   return (
                     <div key={d.ip} className="rounded-xl border border-white/10 bg-card/80 p-3.5">
                       <div className="flex items-center justify-between gap-2">
@@ -230,18 +232,23 @@ export function ConnectionsPage({
                             ) : null}
                           </div>
                           <div className="mt-0.5 text-xs text-white/50">
-                            活跃 {d.activeConnections} 连接 · ↑ {formatRate(d.upBps)} ↓ {formatRate(d.downBps)}
+                            活跃 {conns} 连接 · ↑ {formatRate(d.upBps)} ↓ {formatRate(d.downBps)}
                           </div>
                         </div>
                         <div className="text-right">
                           <div className="text-sm font-semibold text-white">{formatBytes(d.totalBytes)}</div>
-                          <div className="text-[11px] text-white/45">
-                            代理 {formatBytes(d.proxyBytes)} / 直连 {formatBytes(d.directBytes)}
-                          </div>
+                          <div className="text-[11px] text-white/45">今日总计</div>
                         </div>
                       </div>
-                      <div className="bp-ratio-track mt-2.5">
-                        <div className="bp-ratio-fill" style={{ width: `${pct}%` }} />
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2.5 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#40ff00]/10 px-2 py-1 text-[#8bff5c]">
+                          <span className="size-1.5 rounded-full bg-[#40ff00]" />
+                          代理 {formatBytes(d.proxyBytes)} ({pct}%)
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-400/10 px-2 py-1 text-sky-300">
+                          <span className="size-1.5 rounded-full bg-[#38bdf8]" />
+                          直连 {formatBytes(d.directBytes)} ({directPct}%)
+                        </span>
                       </div>
                     </div>
                   );
