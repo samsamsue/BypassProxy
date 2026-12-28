@@ -97,6 +97,17 @@ fallback_lan_net() {
   '
 }
 
+default_singbox_deb_url() {
+  arch="$(dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null || echo amd64)"
+  case "$arch" in
+    x86_64|amd64) deb_arch="amd64" ;;
+    aarch64|arm64) deb_arch="arm64" ;;
+    armv7l|armv7|armhf) deb_arch="armv7" ;;
+    *) deb_arch="amd64" ;;
+  esac
+  printf "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box_1.13.14_linux_%s.deb" "$deb_arch"
+}
+
 write_conf() {
   tmp="${CONF}.tmp"
   mkdir -p "$(dirname "$CONF")"
@@ -196,7 +207,8 @@ create_conf_interactively() {
   TUN_ENABLE="1"
   TUN_NAME="sbtun0"
   TUN_ADDRESS="28.0.0.1/30"
-  SINGBOX_DEB_URL="https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box_1.13.14_linux_amd64.deb"
+  KERNEL="${KERNEL:-sing-box}"
+  SINGBOX_DEB_URL="$(default_singbox_deb_url)"
   WEBUI_RELEASE_API="https://api.github.com/repos/MetaCubeX/metacubexd/releases/latest"
   WEBUI_DOWNLOAD_URL="https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz"
   SYNC_PROVIDER="webdav"
@@ -233,7 +245,7 @@ DNS2="${DNS2:-119.29.29.29}"
 SUBSCRIBE_URL="${SUBSCRIBE_URL:-}"
 SUBSCRIBE_URLS="${SUBSCRIBE_URLS:-}"
 SUBSCRIBE_USER_AGENT="${SUBSCRIBE_USER_AGENT:-clash.meta}"
-SINGBOX_DEB_URL="${SINGBOX_DEB_URL:-https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box_1.13.14_linux_amd64.deb}"
+SINGBOX_DEB_URL="${SINGBOX_DEB_URL:-$(default_singbox_deb_url)}"
 KERNEL="${KERNEL:-sing-box}"
 MIHOMO_VERSION="${MIHOMO_VERSION:-1.19.20}"
 DOWNLOAD_PROXY="${DOWNLOAD_PROXY:-}"
@@ -398,6 +410,12 @@ cp "$BUILD/config.json" /etc/sing-box/config.json
 if [ -d "$ROOT/webui" ]; then
   rm -rf "$APP_DIR/webui"
   cp -a "$ROOT/webui" "$APP_DIR/webui"
+else
+  mkdir -p "$APP_DIR/webui"
+  if [ ! -f "$APP_DIR/webui/index.html" ]; then
+    ROUTER_CONF=/etc/bypassproxy/router.conf WEBUI_DIR="$APP_DIR/webui" "$APP_DIR/scripts/update-webui.sh" || \
+      echo "警告：MetaCubeXD 面板下载失败，可稍后运行 bypassproxy-update-webui.sh。" >&2
+  fi
 fi
 
 if [ -d "$ROOT/admin-ui" ]; then
@@ -423,12 +441,11 @@ install_link "$APP_DIR/scripts/repair.sh" /usr/local/sbin/bypassproxy-repair.sh
 install_link "$APP_DIR/scripts/diagnose-network.sh" /usr/local/sbin/bypassproxy-diagnose-network.sh
 install_link "$APP_DIR/scripts/speed-test.sh" /usr/local/sbin/bypassproxy-speed-test.sh
 install_link "$APP_DIR/scripts/client-test.sh" /usr/local/sbin/bypassproxy-client-test.sh
+install_link "$APP_DIR/scripts/maintenance.sh" /usr/local/sbin/bypassproxy-maintenance.sh
 install_link "$APP_DIR/scripts/uninstall.sh" /usr/local/sbin/bypassproxy-uninstall.sh
 install_link "$APP_DIR/scripts/bp-menu.sh" /usr/local/bin/bp
 
-if [ -d "$APP_DIR/webui" ]; then
-  install_link "$APP_DIR/webui" /usr/local/share/metacubexd
-fi
+install_link "$APP_DIR/webui" /usr/local/share/metacubexd
 if [ -d "$APP_DIR/admin-ui" ]; then
   install_link "$APP_DIR/admin-ui" /usr/local/share/bypassproxy-admin
 fi
@@ -506,6 +523,36 @@ RestartSec=3
 WantedBy=multi-user.target
 SERVICE
 
+cat > /etc/systemd/system/bypassproxy-maintenance.service <<SERVICE
+[Unit]
+Description=BypassProxy 定时规则与订阅维护
+After=network-online.target sing-box.service mihomo.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=ROUTER_CONF=/etc/bypassproxy/router.conf
+Environment=APP_DIR=/opt/bypassproxy
+ExecStart=/usr/local/sbin/bypassproxy-maintenance.sh
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+
+cat > /etc/systemd/system/bypassproxy-maintenance.timer <<TIMER
+[Unit]
+Description=每日维护 BypassProxy 规则与订阅
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=1800
+Persistent=true
+Unit=bypassproxy-maintenance.service
+
+[Install]
+WantedBy=timers.target
+TIMER
+
 systemctl disable --now shellcrash.service 2>/dev/null || true
 pkill -f '/tmp/ShellCrash/CrashCore' 2>/dev/null || true
 
@@ -515,16 +562,32 @@ nameserver ${DNS2}
 options timeout:2 attempts:2
 DNS
 
-sing-box check -C /etc/sing-box
 systemctl daemon-reload
-systemctl enable --now sing-box
+if [ "$KERNEL" = "mihomo" ]; then
+  systemctl disable --now sing-box 2>/dev/null || true
+  ROUTER_CONF=/etc/bypassproxy/router.conf APP_DIR="$APP_DIR" OUTBOUNDS_JSON=/etc/bypassproxy/outbounds.json \
+    "$APP_DIR/scripts/bypassproxy-kernel.sh" check
+  systemctl enable --now mihomo
+  systemctl restart mihomo
+else
+  systemctl disable --now mihomo 2>/dev/null || true
+  sing-box check -C /etc/sing-box
+  systemctl enable --now sing-box
+  systemctl restart sing-box
+fi
 systemctl enable --now bypassproxy-forward.timer
+systemctl enable --now bypassproxy-maintenance.timer
+/usr/local/sbin/bypassproxy-forward.sh
 if [ "$ADMIN_WAS_ACTIVE" = "1" ] || [ "$ADMIN_WAS_ENABLED" = "1" ]; then
-  systemctl enable --now bypassproxy-admin.service
+  systemctl enable bypassproxy-admin.service
+  if [ "$ADMIN_WAS_ACTIVE" = "1" ]; then
+    nohup sh -c 'sleep 1; systemctl restart bypassproxy-admin.service' >/dev/null 2>&1 &
+  else
+    systemctl start bypassproxy-admin.service
+  fi
 else
   systemctl disable --now bypassproxy-admin.service 2>/dev/null || true
 fi
-/usr/local/sbin/bypassproxy-forward.sh
 
 echo "安装完成。"
 echo "面板地址：http://${LAN_IP}:${PANEL_PORT}/ui/"

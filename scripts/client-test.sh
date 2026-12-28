@@ -12,6 +12,7 @@ LAN_NET="${LAN_NET:-192.168.3.0/24}"
 LAN_IP="${LAN_IP:-192.168.3.88}"
 TUN_NAME="${TUN_NAME:-sbtun0}"
 TUN_DNS="${TUN_DNS:-28.0.0.2}"
+TUN_DNS_PORT="${TUN_DNS_PORT:-1053}"
 PANEL_PORT="${PANEL_PORT:-9091}"
 PANEL_SECRET="${PANEL_SECRET:-abc123}"
 KERNEL="${KERNEL:-sing-box}"
@@ -46,6 +47,8 @@ cleanup() {
   fi
   delete_rule nat PREROUTING -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"
   delete_rule nat PREROUTING -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  delete_rule nat PREROUTING -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p udp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT"
+  delete_rule nat PREROUTING -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p tcp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT"
   delete_rule nat POSTROUTING -s "$TEST_NET" -o "$LAN_IF" -j MASQUERADE
   delete_rule filter FORWARD -i "$HOST_IF" -o "$TUN_NAME" -s "$TEST_NET" -j ACCEPT
   delete_rule filter FORWARD -i "$TUN_NAME" -o "$HOST_IF" -d "$TEST_NET" -j ACCEPT
@@ -103,7 +106,14 @@ else
   bad "家用 LAN 与 TUN 转发规则不完整"
 fi
 
-if iptables -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS" 2>/dev/null \
+if [ "$KERNEL" = "mihomo" ]; then
+  if iptables -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT" 2>/dev/null \
+    && iptables -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p tcp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT" 2>/dev/null; then
+    ok "手机 DNS 劫持规则存在"
+  else
+    bad "手机把 DNS 设为 $LAN_IP 时所需规则不完整"
+  fi
+elif iptables -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS" 2>/dev/null \
   && iptables -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS" 2>/dev/null; then
   ok "手机 DNS 劫持规则存在"
 else
@@ -142,8 +152,13 @@ iptables -I FORWARD 1 -i "$TUN_NAME" -o "$HOST_IF" -d "$TEST_NET" -j ACCEPT
 iptables -I FORWARD 1 -i "$HOST_IF" -o "$LAN_IF" -s "$TEST_NET" -j ACCEPT
 iptables -I FORWARD 1 -i "$LAN_IF" -o "$HOST_IF" -d "$TEST_NET" -j ACCEPT
 iptables -t nat -I POSTROUTING 1 -s "$TEST_NET" -o "$LAN_IF" -j MASQUERADE
-iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"
-iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+if [ "$KERNEL" = "mihomo" ]; then
+  iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p udp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT"
+  iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p tcp --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT"
+else
+  iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  iptables -t nat -I PREROUTING 1 -i "$HOST_IF" -s "$TEST_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+fi
 
 echo
 echo "== 模拟终端联网 =="

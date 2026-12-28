@@ -61,11 +61,14 @@ create_manifest() {
   for path in \
     /etc/bypassproxy/router.conf \
     /etc/bypassproxy/custom-rules.json \
+    /etc/bypassproxy/device-aliases.json \
+    /etc/bypassproxy/device-policies.json \
     /etc/bypassproxy/outbounds.json \
     /etc/bypassproxy/subscriptions.d \
     /etc/bypassproxy/subscription-cache.d \
     /etc/bypassproxy/rules \
-    /etc/sing-box/config.json
+    /etc/sing-box/config.json \
+    /etc/mihomo/config.yaml
   do
     if [ -e "$path" ] || [ -L "$path" ]; then
       printf "%s\n" "${path#/}" >> "$list"
@@ -522,10 +525,23 @@ restore_backup() {
   echo "恢复前快照：$snapshot"
   tar -C / -xzf "$file"
   echo "已恢复：$file"
+  KERNEL="sing-box"
+  if [ -f "$CONF" ]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+  fi
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl restart sing-box 2>/dev/null || true
+    if [ "${KERNEL:-sing-box}" = "mihomo" ]; then
+      systemctl disable --now sing-box 2>/dev/null || true
+      systemctl enable --now mihomo 2>/dev/null || true
+      systemctl restart mihomo 2>/dev/null || true
+    else
+      systemctl disable --now mihomo 2>/dev/null || true
+      systemctl enable --now sing-box 2>/dev/null || true
+      systemctl restart sing-box 2>/dev/null || true
+    fi
     if [ "${BYPASSPROXY_SKIP_ADMIN_RESTART:-0}" != "1" ]; then
-      systemctl restart bypassproxy-admin 2>/dev/null || true
+      nohup sh -c 'sleep 1; systemctl restart bypassproxy-admin' >/dev/null 2>&1 &
     fi
     systemctl restart bypassproxy-forward.timer 2>/dev/null || true
   fi

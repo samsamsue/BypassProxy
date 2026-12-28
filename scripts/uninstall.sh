@@ -16,7 +16,9 @@ fi
 
 LAN_IF="${LAN_IF:-enp3s0}"
 LAN_NET="${LAN_NET:-192.168.3.0/24}"
+LAN_IP="${LAN_IP:-192.168.3.88}"
 TUN_NAME="${TUN_NAME:-sbtun0}"
+TUN_DNS="${TUN_DNS:-28.0.0.2}"
 
 confirm_uninstall() {
   if [ "${ASSUME_YES:-0}" = "1" ] || [ "${1:-}" = "--yes" ]; then
@@ -61,6 +63,7 @@ backup_existing_files() {
   for path in \
     /etc/bypassproxy \
     /etc/sing-box \
+    /etc/mihomo \
     /opt/bypassproxy \
     /opt/bypassproxy-installer \
     /usr/local/share/metacubexd \
@@ -114,6 +117,8 @@ remove_table_rule() {
 
 stop_services() {
   systemctl disable --now bypassproxy-admin.service 2>/dev/null || true
+  systemctl disable --now bypassproxy-maintenance.timer 2>/dev/null || true
+  systemctl disable --now bypassproxy-maintenance.service 2>/dev/null || true
   systemctl disable --now bypassproxy-forward.timer 2>/dev/null || true
   systemctl disable --now bypassproxy-forward.service 2>/dev/null || true
   systemctl disable --now sing-box 2>/dev/null || true
@@ -126,6 +131,14 @@ remove_firewall_rules() {
   remove_filter_rule FORWARD -i "$LAN_IF" -o "$LAN_IF" -s "$LAN_NET" -j ACCEPT
   remove_filter_rule FORWARD -i "$LAN_IF" -o "$TUN_NAME" -s "$LAN_NET" -j ACCEPT
   remove_filter_rule FORWARD -i "$TUN_NAME" -o "$LAN_IF" -d "$LAN_NET" -j ACCEPT
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j REDIRECT --to-ports "${TUN_DNS_PORT:-1053}"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p tcp --dport 53 -j REDIRECT --to-ports "${TUN_DNS_PORT:-1053}"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p udp --dport 53 -j REDIRECT --to-ports "${TUN_DNS_PORT:-1053}"
+  remove_table_rule nat PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p tcp --dport 53 -j REDIRECT --to-ports "${TUN_DNS_PORT:-1053}"
   remove_table_rule nat POSTROUTING -s "$LAN_NET" -o "$LAN_IF" -j MASQUERADE
 
   remove_table_rule mangle PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p udp --dport 443 -j RETURN
@@ -135,6 +148,8 @@ remove_files() {
   rm -f \
     /etc/systemd/system/bypassproxy-forward.service \
     /etc/systemd/system/bypassproxy-forward.timer \
+    /etc/systemd/system/bypassproxy-maintenance.service \
+    /etc/systemd/system/bypassproxy-maintenance.timer \
     /etc/systemd/system/bypassproxy-admin.service \
     /etc/sysctl.d/99-bypassproxy-forward.conf \
     /usr/local/sbin/bypassproxy-forward.sh \
@@ -146,6 +161,8 @@ remove_files() {
     /usr/local/sbin/bypassproxy-repair.sh \
     /usr/local/sbin/bypassproxy-diagnose-network.sh \
     /usr/local/sbin/bypassproxy-speed-test.sh \
+    /usr/local/sbin/bypassproxy-client-test.sh \
+    /usr/local/sbin/bypassproxy-maintenance.sh \
     /usr/local/bin/bp \
     /usr/local/sbin/bypassproxy-kernel.sh \
     /usr/local/bin/mihomo \

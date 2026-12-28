@@ -6,3 +6,7 @@
 /web-admin/node_modules/
 /scripts/__pycache__/
 *.tar.gz
+__pycache__/
+*.pyc
+.bypassproxy-version
+webui/.bypassproxy-webui-version

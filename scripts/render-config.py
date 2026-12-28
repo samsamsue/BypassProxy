@@ -7,6 +7,22 @@ import shlex
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from routing_rules import (
+    AI_DOMAINS,
+    AI_GROUP_NAME,
+    AI_PREFERRED_REGIONS,
+    REGION_DEFINITIONS,
+    STREAM_DOMAINS,
+    STREAM_GROUP_NAME,
+    STREAM_PREFERRED_REGIONS,
+    classify_region_nodes,
+    is_flag_enabled,
+    key_as_cidr,
+    load_device_policies,
+    preferred_group_candidates,
+    resolve_device_target,
+)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 INTERNAL_OUTBOUND_KEYS = {"_subscription", "_subscription_id"}
@@ -56,6 +72,9 @@ def is_information_outbound(raw: dict) -> bool:
 
 
 def is_valid_sing_box_outbound(raw: dict) -> bool:
+    transport = raw.get("transport")
+    if isinstance(transport, dict) and str(transport.get("type") or "").strip().lower() == "xhttp":
+        return False
     tls = raw.get("tls")
     if not isinstance(tls, dict):
         return True
@@ -67,7 +86,15 @@ def is_valid_sing_box_outbound(raw: dict) -> bool:
 
 
 def prepare_proxy_outbounds(data: list[dict]) -> list[tuple[dict, dict]]:
-    reserved = {"auto", "proxy", "direct", "block"}
+    reserved = {
+        "auto",
+        "proxy",
+        "direct",
+        "block",
+        AI_GROUP_NAME,
+        STREAM_GROUP_NAME,
+        *(label for label, _pat in REGION_DEFINITIONS),
+    }
     used = set(reserved)
     prepared = []
     for raw in data:
@@ -184,6 +211,7 @@ def insert_custom_route_rules(config: dict, custom_rules: list[dict]) -> None:
             rule.get("action") in {"hijack-dns", "sniff"}
             or rule.get("inbound") == ["speed-test-in"]
             or "clash_mode" in rule
+            or (rule.get("outbound") == "direct" and "ip_cidr" in rule)
         )
         if not is_priority_rule:
             break
@@ -250,7 +278,7 @@ def group_tags(prepared: list[tuple[dict, dict]]) -> list[tuple[str, str, list[s
     return [(key, by_key[key]["name"], by_key[key]["tags"]) for key in groups]
 
 
-def load_outbounds(path: Path) -> str:
+def load_outbounds(path: Path, values: dict[str, str]) -> tuple[str, set[str]]:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if isinstance(data, dict):
         data = data.get("outbounds", [])
@@ -275,6 +303,22 @@ def load_outbounds(path: Path) -> str:
             "interrupt_exist_connections": True,
         }
     )
+    region_tags: list[str] = []
+    if is_flag_enabled(values, "REGION_GROUPS_ENABLE", True):
+        for label, matched in classify_region_nodes(tags):
+            region_tag = unique_reserved_tag(label, generated_used)
+            generated.append(
+                {
+                    "type": "urltest",
+                    "tag": region_tag,
+                    "outbounds": matched,
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval": "2m",
+                    "tolerance": 50,
+                }
+            )
+            region_tags.append(region_tag)
+
     subscription_selectors = []
     for _sub_id, name, sub_tags in group_tags(prepared):
         group_selector_tag = unique_reserved_tag(f"订阅 - {name}", generated_used)
@@ -287,13 +331,81 @@ def load_outbounds(path: Path) -> str:
             }
         )
         subscription_selectors.append(group_selector_tag)
+
+    scene_selectors = []
+    if is_flag_enabled(values, "SCENE_ROUTING_ENABLE", True):
+        ai_candidates = preferred_group_candidates(AI_PREFERRED_REGIONS, region_tags, ["proxy", auto_tag, *subscription_selectors, *tags])
+        stream_candidates = preferred_group_candidates(STREAM_PREFERRED_REGIONS, region_tags, ["proxy", auto_tag, *subscription_selectors, *tags])
+        generated.append({"type": "selector", "tag": AI_GROUP_NAME, "outbounds": ai_candidates, "default": ai_candidates[0]})
+        generated.append({"type": "selector", "tag": STREAM_GROUP_NAME, "outbounds": stream_candidates, "default": stream_candidates[0]})
+        scene_selectors.extend([AI_GROUP_NAME, STREAM_GROUP_NAME])
+
     generated = [
         *generated,
-        {"type": "selector", "tag": "proxy", "outbounds": [auto_tag] + subscription_selectors, "default": auto_tag},
+        {"type": "selector", "tag": "proxy", "outbounds": [auto_tag, *region_tags, *subscription_selectors], "default": auto_tag},
         {"type": "direct", "tag": "direct"},
         {"type": "block", "tag": "block"},
     ] + proxies
-    return ",\n    ".join(json.dumps(item, ensure_ascii=False, indent=4) for item in generated)
+    valid_groups = {auto_tag, "proxy", *region_tags, *subscription_selectors, *scene_selectors}
+    return ",\n    ".join(json.dumps(item, ensure_ascii=False, indent=4) for item in generated), valid_groups
+
+
+def apply_extra_rules(
+    config: dict,
+    values: dict[str, str],
+    custom_rules: dict[str, list[str]],
+    device_policies: dict[str, str],
+    valid_groups: set[str],
+    rule_dir: Path,
+) -> None:
+    route = config.get("route")
+    dns = config.get("dns")
+    if not isinstance(route, dict) or not isinstance(dns, dict):
+        return
+    rule_sets = route.setdefault("rule_set", [])
+    existing_tags = {item.get("tag") for item in rule_sets if isinstance(item, dict)}
+
+    def ensure_local_ruleset(tag: str) -> bool:
+        path = rule_dir / f"{tag}.srs"
+        if not path.is_file():
+            return False
+        if tag not in existing_tags:
+            rule_sets.append({"type": "local", "tag": tag, "format": "binary", "path": str(path)})
+            existing_tags.add(tag)
+        return True
+
+    route_additions: list[dict] = []
+    for device_key, policy in device_policies.items():
+        tgt = resolve_device_target(policy, valid_groups, "proxy", "direct")
+        route_additions.append({"source_ip_cidr": [key_as_cidr(device_key)], "outbound": tgt})
+
+    route_additions.extend(build_custom_route_rules(custom_rules))
+
+    if is_flag_enabled(values, "ADBLOCK_ENABLE", False) and ensure_local_ruleset("geosite-category-ads-all"):
+        route_additions.append({"rule_set": "geosite-category-ads-all", "outbound": "block"})
+
+    dns_additions: list[dict] = []
+    if is_flag_enabled(values, "SCENE_ROUTING_ENABLE", True):
+        ai_sets = [tag for tag in ("geosite-openai",) if ensure_local_ruleset(tag)]
+        stream_sets = [tag for tag in ("geosite-youtube", "geosite-netflix") if ensure_local_ruleset(tag)]
+        if ai_sets:
+            route_additions.append({"rule_set": ai_sets, "outbound": AI_GROUP_NAME})
+            dns_additions.append({"rule_set": ai_sets, "server": "remote"})
+        route_additions.append({"domain_suffix": list(AI_DOMAINS), "outbound": AI_GROUP_NAME})
+        if stream_sets:
+            route_additions.append({"rule_set": stream_sets, "outbound": STREAM_GROUP_NAME})
+            dns_additions.append({"rule_set": stream_sets, "server": "remote"})
+        route_additions.append({"domain_suffix": list(STREAM_DOMAINS), "outbound": STREAM_GROUP_NAME})
+        dns_additions.append({"domain_suffix": [*AI_DOMAINS, *STREAM_DOMAINS], "server": "remote"})
+
+    if dns_additions:
+        dns_rules = dns.setdefault("rules", [])
+        insert_at = 0
+        while insert_at < len(dns_rules) and isinstance(dns_rules[insert_at], dict) and "clash_mode" in dns_rules[insert_at]:
+            insert_at += 1
+        dns_rules[insert_at:insert_at] = dns_additions
+
+    insert_custom_route_rules(config, route_additions)
 
 
 def main() -> None:
@@ -322,7 +434,8 @@ def main() -> None:
     }
     values.update(load_conf(conf_path))
     template = (ROOT / "templates" / "sing-box.template.json").read_text(encoding="utf-8")
-    values["OUTBOUNDS"] = load_outbounds(outbounds_path)
+    outbounds_text, valid_groups = load_outbounds(outbounds_path, values)
+    values["OUTBOUNDS"] = outbounds_text
 
     for key, value in values.items():
         template = template.replace("{{" + key + "}}", value)
@@ -334,12 +447,20 @@ def main() -> None:
     config = json.loads(template)
     apply_tun_switch(config, is_enabled(values.get("TUN_ENABLE", "1")))
     custom_rules_path = Path(os.environ.get("CUSTOM_RULES_JSON", values.get("CUSTOM_RULES_JSON", "/etc/bypassproxy/custom-rules.json")))
+    device_policies_path = Path(os.environ.get("DEVICE_POLICIES_JSON", values.get("DEVICE_POLICIES_JSON", "/etc/bypassproxy/device-policies.json")))
     custom_rules = load_custom_rules(custom_rules_path)
+    device_policies = load_device_policies(device_policies_path)
     insert_custom_dns_rules(config, custom_rules)
-    insert_custom_route_rules(config, build_custom_route_rules(custom_rules))
+    apply_extra_rules(config, values, custom_rules, device_policies, valid_groups, Path(os.environ.get("RULE_DIR", "/etc/bypassproxy/rules")))
     rendered = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered, encoding="utf-8")
+    tmp_out = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+    tmp_out.write_text(rendered, encoding="utf-8")
+    try:
+        tmp_out.chmod(0o600)
+    except OSError:
+        pass
+    os.replace(tmp_out, out_path)
     print(out_path)
 
 

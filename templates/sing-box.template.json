@@ -56,7 +56,7 @@
       "address": [
         "{{TUN_ADDRESS}}"
       ],
-      "mtu": 1500,
+      "mtu": 1400,
       "auto_route": true,
       "auto_redirect": true,
       "strict_route": true,
@@ -107,7 +107,8 @@
         "action": "sniff",
         "sniffer": [
           "tls",
-          "http"
+          "http",
+          "quic"
         ],
         "timeout": "300ms"
       },
@@ -144,6 +145,11 @@
       {
         "rule_set": "geoip-cn",
         "outbound": "direct"
+      },
+      {
+        "network": "udp",
+        "port": 443,
+        "action": "reject"
       }
     ]
   },

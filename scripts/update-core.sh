@@ -177,6 +177,27 @@ if [ -z "$src" ]; then
 fi
 
 chmod +x "$src/install.sh" "$src"/scripts/*.sh "$src"/scripts/*.py 2>/dev/null || true
+
+# Safety guard: prevent accidentally downgrading newer local features with an older GitHub snapshot
+if [ "${FORCE_DOWNGRADE:-0}" != "1" ] && [ -f "$APP_DIR/scripts/admin-server.py" ] && [ -f "$src/scripts/admin-server.py" ]; then
+  _missing=""
+  for _feat in AUTO_FAILOPEN device-policies /api/apply-hot; do
+    if grep -q "$_feat" "$APP_DIR/scripts/admin-server.py" 2>/dev/null && ! grep -q "$_feat" "$src/scripts/admin-server.py" 2>/dev/null; then
+      _missing="${_missing} ${_feat}"
+    fi
+  done
+  if [ -n "$_missing" ]; then
+    echo "ERROR 检测到远端仓库版本落后于本机已安装版本（远端缺少:${_missing}），已自动阻止降级覆盖！" >&2
+    echo "提示：如需强制用远端版本覆盖，请手动执行 FORCE_DOWNGRADE=1 bypassproxy-update-core.sh" >&2
+    exit 1
+  fi
+fi
+
+# Always snapshot current installation before running install.sh
+_pre_bak="/var/backups/bypassproxy/pre-update-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$_pre_bak"
+cp -a "$APP_DIR/scripts" "$APP_DIR/admin-ui" "$_pre_bak/" 2>/dev/null || true
+echo "INFO 已在升级前自动备份当前程序至：$_pre_bak"
 printf "%s\n" "$remote_version" > "$src/.bypassproxy-version"
 
 echo "项目更新已下载，正在保留配置并重新应用..." >&2

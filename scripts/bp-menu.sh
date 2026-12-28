@@ -33,6 +33,7 @@ load_conf() {
   PANEL_SECRET="${PANEL_SECRET:-}"
   ADMIN_PORT="${ADMIN_PORT:-8088}"
   TUN_ENABLE="${TUN_ENABLE:-1}"
+  KERNEL="${KERNEL:-sing-box}"
   DNS1="${DNS1:-223.5.5.5}"
   DNS2="${DNS2:-119.29.29.29}"
   SUBSCRIBE_URL="${SUBSCRIBE_URL:-}"
@@ -242,25 +243,6 @@ edit_subscription_item() {
   echo "已修改。"
 }
 
-import_legacy_subscriptions() {
-  load_conf
-  mkdir -p "$SUBSCRIPTION_DIR"
-  imported=0
-  for source in $SUBSCRIBE_URL $SUBSCRIBE_URLS; do
-    [ -n "$source" ] || continue
-    id="$(next_subscription_id)"
-    write_subscription_item "$(subscription_file "$id")" "$source" "$source" 1
-    imported=$((imported + 1))
-  done
-  if [ "$imported" -gt 0 ]; then
-    save_key SUBSCRIBE_URL ""
-    save_key SUBSCRIBE_URLS ""
-    echo "已导入 $imported 个旧地址，并清空基础设置里的旧地址。"
-  else
-    echo "没有可导入的旧地址。"
-  fi
-}
-
 subscription_manager() {
   need_root
   while true; do
@@ -273,9 +255,8 @@ subscription_manager() {
 3) 删除订阅/节点
 4) 启用/停用
 5) 修改名称/地址
-6) 导入基础设置里的旧地址
-7) 更新并应用
-8) 返回
+6) 更新并应用
+7) 返回
 EOF
     printf "请选择："
     read choice || return
@@ -285,9 +266,8 @@ EOF
       3) delete_subscription_item; pause ;;
       4) toggle_subscription_item; pause ;;
       5) edit_subscription_item; pause ;;
-      6) import_legacy_subscriptions; pause ;;
-      7) update_subscription_choose_network; pause ;;
-      8|q|Q) return ;;
+      6) update_subscription_choose_network; pause ;;
+      7|q|Q) return ;;
       *) echo "无效选择。"; pause ;;
     esac
   done
@@ -321,22 +301,47 @@ update_rulesets() {
   return 1
 }
 
+kernel_service() {
+  load_conf
+  case "${KERNEL:-sing-box}" in
+    mihomo) printf '%s\n' mihomo ;;
+    *) printf '%s\n' sing-box ;;
+  esac
+}
+
 apply_config() {
-  if [ ! -x "$APP_DIR/scripts/render-config.py" ]; then
-    echo "缺少配置生成器：$APP_DIR/scripts/render-config.py" >&2
-    return 1
-  fi
+  svc="$(kernel_service)"
   update_rulesets
-  ROUTER_CONF="$CONF" OUTBOUNDS_JSON=/etc/bypassproxy/outbounds.json OUTPUT="$CONFIG_JSON" python3 "$APP_DIR/scripts/render-config.py"
-  sing-box check -C /etc/sing-box
-  systemctl restart sing-box
+  if [ "$svc" = "mihomo" ]; then
+    if [ ! -x /usr/local/sbin/bypassproxy-kernel.sh ]; then
+      echo "缺少内核管理脚本：/usr/local/sbin/bypassproxy-kernel.sh" >&2
+      return 1
+    fi
+    ROUTER_CONF="$CONF" APP_DIR="$APP_DIR" OUTBOUNDS_JSON=/etc/bypassproxy/outbounds.json \
+      /usr/local/sbin/bypassproxy-kernel.sh check
+  else
+    if [ ! -x "$APP_DIR/scripts/render-config.py" ]; then
+      echo "缺少配置生成器：$APP_DIR/scripts/render-config.py" >&2
+      return 1
+    fi
+    ROUTER_CONF="$CONF" OUTBOUNDS_JSON=/etc/bypassproxy/outbounds.json OUTPUT="$CONFIG_JSON" \
+      python3 "$APP_DIR/scripts/render-config.py"
+    sing-box check -C /etc/sing-box
+  fi
+  systemctl restart "$svc"
   systemctl restart bypassproxy-forward.timer 2>/dev/null || true
   /usr/local/sbin/bypassproxy-forward.sh 2>/dev/null || true
 }
 
 check_config() {
-  echo "正在检查 sing-box 配置..."
-  if sing-box check -C /etc/sing-box; then
+  svc="$(kernel_service)"
+  echo "正在检查 ${svc} 配置..."
+  if [ "$svc" = "mihomo" ]; then
+    if mihomo -t -f /etc/mihomo/config.yaml; then
+      echo "配置检查通过。"
+      return 0
+    fi
+  elif sing-box check -C /etc/sing-box; then
     echo "配置检查通过。"
     return 0
   fi
@@ -345,15 +350,17 @@ check_config() {
 }
 
 pause_proxy() {
-  echo "正在暂停 sing-box 代理服务..."
-  systemctl disable --now sing-box
+  svc="$(kernel_service)"
+  echo "正在暂停 ${svc} 代理服务..."
+  systemctl disable --now "$svc"
   echo "已暂停代理服务。Web 管理页仍会保留。"
 }
 
 resume_proxy() {
-  echo "正在恢复 sing-box 代理服务..."
+  svc="$(kernel_service)"
+  echo "正在恢复 ${svc} 代理服务..."
   apply_config
-  systemctl enable --now sing-box
+  systemctl enable --now "$svc"
   if [ -x /usr/local/sbin/bypassproxy-forward.sh ]; then
     ROUTER_CONF="$CONF" /usr/local/sbin/bypassproxy-forward.sh
   fi
@@ -558,7 +565,8 @@ uninstall_router() {
 
 show_status() {
   load_conf
-  echo "sing-box 状态：$(systemctl is-active sing-box 2>/dev/null || true)"
+  svc="$(kernel_service)"
+  echo "代理内核 (${svc}) 状态：$(systemctl is-active "$svc" 2>/dev/null || true)"
   echo "ShellCrash：$(systemctl is-active shellcrash.service 2>/dev/null || true)"
   echo
   echo "节点面板地址：http://${LAN_IP}:${PANEL_PORT}/ui/"
@@ -576,11 +584,7 @@ show_status() {
   echo
   echo "家里手机设置："
   echo "  网关：${LAN_IP}"
-  echo "  DNS：${DNS1} 或 ${DNS2}"
-  if [ -n "$SUBSCRIBE_URL" ] || [ -n "$SUBSCRIBE_URLS" ]; then
-    echo
-    echo "订阅：已配置"
-  fi
+  echo "  DNS：${LAN_IP}"
   echo
   ss -lntup 2>/dev/null | grep -E ":${PROXY_PORT}|:${PANEL_PORT}" || true
 }
@@ -598,17 +602,10 @@ edit_basic() {
   prompt_key TUN_ENABLE "TUN 开关 1=开 0=关" "$TUN_ENABLE"
   prompt_key DNS1 "DNS 1" "$DNS1"
   prompt_key DNS2 "DNS 2" "$DNS2"
-  prompt_key SUBSCRIBE_URL "订阅/节点地址" "$SUBSCRIBE_URL"
-  prompt_key SUBSCRIBE_URLS "更多订阅/节点地址" "$SUBSCRIBE_URLS"
   prompt_key SUBSCRIBE_USER_AGENT "订阅 User-Agent" "$SUBSCRIBE_USER_AGENT"
   echo
   echo "正在应用配置..."
-  load_conf
-  if [ -n "${SUBSCRIBE_URL:-}" ] || [ -n "${SUBSCRIBE_URLS:-}" ]; then
-    update_subscription
-  else
-    apply_config
-  fi
+  apply_config
 }
 
 open_info() {
@@ -710,7 +707,7 @@ EOF
       16) check_config; pause ;;
       17) /usr/local/sbin/bypassproxy-forward.sh; echo "已应用。"; pause ;;
       18) repair_system; pause ;;
-      19) journalctl -u sing-box -f ;;
+      19) journalctl -u "$(kernel_service)" -f ;;
       20) update_core; pause ;;
       21) backup_sync_menu ;;
       22) uninstall_router; exit 0 ;;

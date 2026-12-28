@@ -8,6 +8,7 @@ WEBUI_RELEASE_API="${WEBUI_RELEASE_API:-https://api.github.com/repos/MetaCubeX/m
 WEBUI_DOWNLOAD_URL="${WEBUI_DOWNLOAD_URL:-https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz}"
 DOWNLOAD_PROXY="${DOWNLOAD_PROXY:-}"
 GITHUB_DOWNLOAD_PREFIX="${GITHUB_DOWNLOAD_PREFIX:-}"
+GITHUB_DOWNLOAD_PREFIXES="${GITHUB_DOWNLOAD_PREFIXES:-https://gh-proxy.com/ https://ghproxy.net/ https://gh.llkk.cc/}"
 
 if [ -f "$CONF" ]; then
   # shellcheck disable=SC1090
@@ -16,35 +17,43 @@ fi
 
 DOWNLOAD_PROXY="${DOWNLOAD_PROXY:-}"
 GITHUB_DOWNLOAD_PREFIX="${GITHUB_DOWNLOAD_PREFIX:-}"
+GITHUB_DOWNLOAD_PREFIXES="${GITHUB_DOWNLOAD_PREFIXES:-https://gh-proxy.com/ https://ghproxy.net/ https://gh.llkk.cc/}"
 
-download_url() {
+download_urls() {
   url="$1"
   case "$url" in
-    https://github.com/*|https://raw.githubusercontent.com/*)
+    https://github.com/*|https://raw.githubusercontent.com/*|https://gist.githubusercontent.com/*)
+      seen=" "
       if [ -n "$GITHUB_DOWNLOAD_PREFIX" ]; then
-        printf "%s%s" "$GITHUB_DOWNLOAD_PREFIX" "$url"
-        return
+        printf "%s%s\n" "$GITHUB_DOWNLOAD_PREFIX" "$url"
+        seen="${seen}${GITHUB_DOWNLOAD_PREFIX} "
       fi
+      for prefix in $GITHUB_DOWNLOAD_PREFIXES; do
+        case "$seen" in
+          *" $prefix "*) continue ;;
+        esac
+        printf "%s%s\n" "$prefix" "$url"
+        seen="${seen}${prefix} "
+      done
       ;;
   esac
-  printf "%s" "$url"
+  printf "%s\n" "$url"
 }
 
-download() {
-  url="$1"
+fetch_url() {
+  real_url="$1"
   out="$2"
-  real_url="$(download_url "$url")"
   if command -v curl >/dev/null 2>&1; then
     if [ -n "$DOWNLOAD_PROXY" ]; then
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 -x "$DOWNLOAD_PROXY" -o "$out" "$real_url"
+      curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 --connect-timeout 10 --max-time 60 -x "$DOWNLOAD_PROXY" -o "$out" "$real_url"
     else
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 -o "$out" "$real_url"
+      curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 --connect-timeout 10 --max-time 60 -o "$out" "$real_url"
     fi
   elif command -v wget >/dev/null 2>&1; then
     if [ -n "$DOWNLOAD_PROXY" ]; then
-      HTTPS_PROXY="$DOWNLOAD_PROXY" HTTP_PROXY="$DOWNLOAD_PROXY" wget -q -O "$out" "$real_url"
+      HTTPS_PROXY="$DOWNLOAD_PROXY" HTTP_PROXY="$DOWNLOAD_PROXY" wget -q -T 15 -O "$out" "$real_url"
     else
-      wget -q -O "$out" "$real_url"
+      wget -q -T 15 -O "$out" "$real_url"
     fi
   else
     echo "缺少 curl 或 wget，无法下载。" >&2
@@ -52,16 +61,38 @@ download() {
   fi
 }
 
+download() {
+  url="$1"
+  out="$2"
+  for candidate in $(download_urls "$url"); do
+    if fetch_url "$candidate" "$out" 2>/dev/null && [ -s "$out" ]; then
+      return 0
+    fi
+    rm -f "$out"
+  done
+  echo "下载失败：$url" >&2
+  return 1
+}
+
 effective_url() {
   url="$1"
   if ! command -v curl >/dev/null 2>&1; then
     return 1
   fi
-  if [ -n "$DOWNLOAD_PROXY" ]; then
-    curl -fsSLI --connect-timeout 15 -x "$DOWNLOAD_PROXY" -o /dev/null -w "%{url_effective}" "$url"
-  else
-    curl -fsSLI --connect-timeout 15 -o /dev/null -w "%{url_effective}" "$url"
-  fi
+  for candidate in $(download_urls "$url"); do
+    if [ -n "$DOWNLOAD_PROXY" ]; then
+      resolved="$(curl -fsSLI --connect-timeout 10 --max-time 20 -x "$DOWNLOAD_PROXY" -o /dev/null -w "%{url_effective}" "$candidate" 2>/dev/null || true)"
+    else
+      resolved="$(curl -fsSLI --connect-timeout 10 --max-time 20 -o /dev/null -w "%{url_effective}" "$candidate" 2>/dev/null || true)"
+    fi
+    case "$resolved" in
+      */tag/*)
+        printf "%s" "$resolved"
+        return 0
+        ;;
+    esac
+  done
+  return 1
 }
 
 json_value() {

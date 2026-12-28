@@ -13,7 +13,16 @@ MIHOMO_BOOTSTRAP_DATA_DIR="${MIHOMO_BOOTSTRAP_DATA_DIR:-${HOME:-/root}/.config/m
 [ -f "$CONF" ] && . "$CONF"
 KERNEL="${KERNEL:-sing-box}"
 MIHOMO_VERSION="${MIHOMO_VERSION:-1.19.20}"
-MIHOMO_DOWNLOAD_URL="${MIHOMO_DOWNLOAD_URL:-https://github.com/MetaCubeX/mihomo/releases/download/v${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-v${MIHOMO_VERSION}.gz}"
+detect_mihomo_arch() {
+  case "$(uname -m 2>/dev/null || echo x86_64)" in
+    x86_64|amd64) printf '%s\n' amd64-compatible ;;
+    aarch64|arm64) printf '%s\n' arm64 ;;
+    armv7l|armv7) printf '%s\n' armv7 ;;
+    *) printf '%s\n' amd64-compatible ;;
+  esac
+}
+MIHOMO_ARCH="${MIHOMO_ARCH:-$(detect_mihomo_arch)}"
+MIHOMO_DOWNLOAD_URL="${MIHOMO_DOWNLOAD_URL:-https://github.com/MetaCubeX/mihomo/releases/download/v${MIHOMO_VERSION}/mihomo-linux-${MIHOMO_ARCH}-v${MIHOMO_VERSION}.gz}"
 
 kernel_service() {
   case "${1:-$KERNEL}" in
@@ -50,6 +59,7 @@ install_mihomo() {
 render_mihomo() {
   mkdir -p "$(dirname "$MIHOMO_CONFIG")"
   if [ -d "$APP_DIR/webui" ]; then
+    rm -rf "$MIHOMO_UI_DIR"
     mkdir -p "$MIHOMO_UI_DIR"
     cp -a "$APP_DIR/webui/." "$MIHOMO_UI_DIR/"
   fi
@@ -127,6 +137,10 @@ switch_kernel() {
     render_mihomo
     check_mihomo
     ensure_mihomo_service
+  else
+    ROUTER_CONF="$CONF" OUTBOUNDS_JSON="$OUTBOUNDS_JSON" OUTPUT="/etc/sing-box/config.json" \
+      python3 "$APP_DIR/scripts/render-config.py"
+    sing-box check -C /etc/sing-box
   fi
   old_service="$(kernel_service "$old")"
   new_service="$(kernel_service "$target")"

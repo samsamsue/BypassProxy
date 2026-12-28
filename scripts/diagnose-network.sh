@@ -16,6 +16,7 @@ LAN_IP="${LAN_IP:-192.168.3.88}"
 TUN_ENABLE="${TUN_ENABLE:-1}"
 TUN_NAME="${TUN_NAME:-sbtun0}"
 TUN_DNS="${TUN_DNS:-28.0.0.2}"
+TUN_DNS_PORT="${TUN_DNS_PORT:-1053}"
 PROXY_PORT="${PROXY_PORT:-7890}"
 PANEL_PORT="${PANEL_PORT:-9091}"
 DNS1="${DNS1:-223.5.5.5}"
@@ -139,13 +140,19 @@ else
 fi
 
 show_title "iptables 转发规则"
+if [ -f /run/bypassproxy-failopen ]; then
+  warn "当前处于应急直连模式（Fail-Open），代理 TUN 转发已旁路，DNS 直连 ${DNS1}:53"
+fi
+
 if iptables_has -C FORWARD -i "$LAN_IF" -o "$LAN_IF" -s "$LAN_NET" -j ACCEPT; then
   ok "LAN 同网卡转发已放行"
 else
   warn "缺少 LAN 同网卡 FORWARD 放行规则"
 fi
 
-if ! is_enabled "$TUN_ENABLE"; then
+if [ -f /run/bypassproxy-failopen ]; then
+  info "Fail-Open 模式下跳过 TUN 转发检查"
+elif ! is_enabled "$TUN_ENABLE"; then
   info "TUN 已关闭，跳过 LAN -> TUN 放行检查"
 elif iptables_has -C FORWARD -i "$LAN_IF" -o "$TUN_NAME" -s "$LAN_NET" -j ACCEPT; then
   ok "LAN -> TUN 已放行"
@@ -153,7 +160,9 @@ else
   bad "缺少 LAN -> TUN 放行规则，这是手机设网关不能上网的常见原因"
 fi
 
-if ! is_enabled "$TUN_ENABLE"; then
+if [ -f /run/bypassproxy-failopen ]; then
+  :
+elif ! is_enabled "$TUN_ENABLE"; then
   info "TUN 已关闭，跳过 TUN -> LAN 回包检查"
 elif iptables_has -C FORWARD -i "$TUN_NAME" -o "$LAN_IF" -d "$LAN_NET" -j ACCEPT; then
   ok "TUN -> LAN 已放行"
@@ -167,23 +176,42 @@ else
   warn "缺少 LAN 出口 NAT；同网卡旁路由可能需要它"
 fi
 
-if iptables_has -t mangle -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -p udp --dport 443 -j RETURN; then
-  ok "UDP 443 保护规则已存在"
+if [ "$KERNEL_SERVICE" = "mihomo" ]; then
+  if [ -f "$CONFIG_JSON" ] && grep -q 'DST-PORT,443.*REJECT' "$CONFIG_JSON"; then
+    ok "配置已开启代理 QUIC（UDP 443）回落策略"
+  else
+    warn "未检测到 QUIC（UDP 443）回落规则；部分浏览器/App 可能因 UDP 443 卡顿"
+  fi
+elif [ -f "$CONFIG_JSON" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if any(r.get("network")=="udp" and r.get("port")==443 and r.get("action")=="reject" for r in d.get("route",{}).get("rules",[])) else 1)' "$CONFIG_JSON" 2>/dev/null; then
+  ok "配置已开启代理 QUIC（UDP 443）回落策略"
 else
-  warn "缺少 UDP 443 保护规则；部分 App/视频/游戏可能受影响"
+  warn "未检测到 QUIC（UDP 443）回落规则；部分浏览器/App 可能因 UDP 443 卡顿"
 fi
 
-if ! is_enabled "$TUN_ENABLE"; then
+has_dns_hijack_rule() {
+  proto="$1"
+  if [ "$KERNEL_SERVICE" = "mihomo" ]; then
+    iptables_has -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p "$proto" --dport 53 -j REDIRECT --to-ports "$TUN_DNS_PORT"
+  else
+    iptables_has -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p "$proto" --dport 53 -j DNAT --to-destination "$TUN_DNS"
+  fi
+}
+
+if [ -f /run/bypassproxy-failopen ]; then
+  info "Fail-Open 模式下 DNS 直连 ${DNS1}:53"
+elif ! is_enabled "$TUN_ENABLE"; then
   info "TUN 已关闭，跳过网关 DNS 劫持检查"
-elif iptables_has -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p udp --dport 53 -j DNAT --to-destination "$TUN_DNS"; then
+elif has_dns_hijack_rule udp; then
   ok "网关 DNS UDP 劫持已存在"
 else
   warn "缺少网关 DNS UDP 劫持；手机 DNS 填 $LAN_IP 时可能无法解析"
 fi
 
-if ! is_enabled "$TUN_ENABLE"; then
+if [ -f /run/bypassproxy-failopen ]; then
+  :
+elif ! is_enabled "$TUN_ENABLE"; then
   info "TUN 已关闭，跳过网关 DNS TCP 劫持检查"
-elif iptables_has -t nat -C PREROUTING -i "$LAN_IF" -s "$LAN_NET" -d "$LAN_IP" -p tcp --dport 53 -j DNAT --to-destination "$TUN_DNS"; then
+elif has_dns_hijack_rule tcp; then
   ok "网关 DNS TCP 劫持已存在"
 else
   warn "缺少网关 DNS TCP 劫持；部分大响应 DNS 查询可能失败"
@@ -222,7 +250,7 @@ if [ -f "$CONFIG_JSON" ]; then
     bad "sing-box 配置检查失败"
   fi
 else
-  bad "缺少 sing-box 配置：$CONFIG_JSON"
+  bad "缺少 $KERNEL_SERVICE 配置：$CONFIG_JSON"
 fi
 
 show_title "分流规则"
@@ -335,7 +363,7 @@ journalctl -u "$KERNEL_SERVICE" -n 12 --no-pager 2>/dev/null | sed 's/^/  /' || 
 show_title "结论"
 echo "OK: $PASS  WARN: $WARN  FAIL: $FAIL"
 if [ "$FAIL" -gt 0 ]; then
-  echo "结论：存在会影响旁路由上网的关键问题。优先运行菜单里的“应用旁路由转发/NAT”，再重启 sing-box。"
+  echo "结论：存在会影响旁路由上网的关键问题。优先运行菜单里的“应用旁路由转发/NAT”，再重启 $KERNEL_SERVICE。"
   exit 1
 fi
 if [ "$WARN" -gt 0 ]; then

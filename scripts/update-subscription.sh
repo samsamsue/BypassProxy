@@ -78,9 +78,11 @@ append_manifest() {
   key="$2"
   label="$3"
   headers="${4:-}"
-  python3 - "$SUBSCRIPTION_MANIFEST" "$SUBSCRIPTION_INFO" "$cache" "$key" "$label" "$headers" <<'PY'
+  refreshed="${5:-0}"
+  python3 - "$SUBSCRIPTION_MANIFEST" "$SUBSCRIPTION_INFO" "$cache" "$key" "$label" "$headers" "$refreshed" <<'PY'
 import json
 import sys
+import time
 from pathlib import Path
 
 manifest = Path(sys.argv[1])
@@ -89,6 +91,7 @@ cache = Path(sys.argv[3])
 key = sys.argv[4]
 label = sys.argv[5]
 headers = Path(sys.argv[6]) if sys.argv[6] else None
+refreshed = sys.argv[7] if len(sys.argv) > 7 else "0"
 
 def read_userinfo(path):
     result = {}
@@ -123,8 +126,12 @@ except Exception:
 if not isinstance(info, dict):
     info = {}
 userinfo = read_userinfo(headers)
-if userinfo:
-    info[key] = userinfo
+existing = info.get(key) if isinstance(info.get(key), dict) else {}
+merged = {**existing, **userinfo} if userinfo else dict(existing)
+if refreshed == "1":
+    merged["updatedAt"] = int(time.time())
+if merged:
+    info[key] = merged
 entry = {
     "file": cache.name,
     "id": key,
@@ -162,19 +169,19 @@ save_source() {
       printf "%s\n" "$source" > "$cache"
       : > "$headers"
       cp "$cache" "$last_cache"
-      append_manifest "$cache" "$key" "$label" "$headers"
+      append_manifest "$cache" "$key" "$label" "$headers" "1"
       count=$((count + 1))
       ;;
     *)
       echo "正在更新：$label" >&2
       if download "$source" "$cache" "$headers"; then
         cp "$cache" "$last_cache"
-        append_manifest "$cache" "$key" "$label" "$headers"
+        append_manifest "$cache" "$key" "$label" "$headers" "1"
         count=$((count + 1))
       elif [ -s "$last_cache" ]; then
         failed=$((failed + 1))
         cp "$last_cache" "$cache"
-        append_manifest "$cache" "$key" "$label" ""
+        append_manifest "$cache" "$key" "$label" "" "0"
         count=$((count + 1))
         echo "WARN 订阅更新失败，已使用上次成功缓存：$label" >&2
       else

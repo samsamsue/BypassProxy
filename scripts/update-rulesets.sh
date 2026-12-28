@@ -14,6 +14,12 @@ GITHUB_DOWNLOAD_PREFIX="${GITHUB_DOWNLOAD_PREFIX:-}"
 GITHUB_DOWNLOAD_PREFIXES="${GITHUB_DOWNLOAD_PREFIXES:-https://gh-proxy.com/ https://ghproxy.net/ https://gh.llkk.cc/}"
 GEOIP_CN_URL="${GEOIP_CN_URL:-https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs}"
 GEOSITE_CN_URL="${GEOSITE_CN_URL:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs}"
+GEOSITE_ADS_URL="${GEOSITE_ADS_URL:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs}"
+GEOSITE_OPENAI_URL="${GEOSITE_OPENAI_URL:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs}"
+GEOSITE_YOUTUBE_URL="${GEOSITE_YOUTUBE_URL:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-youtube.srs}"
+GEOSITE_NETFLIX_URL="${GEOSITE_NETFLIX_URL:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-netflix.srs}"
+SCENE_ROUTING_ENABLE="${SCENE_ROUTING_ENABLE:-1}"
+ADBLOCK_ENABLE="${ADBLOCK_ENABLE:-0}"
 FORCE_RULESET_UPDATE="${FORCE_RULESET_UPDATE:-0}"
 
 download_urls() {
@@ -125,7 +131,22 @@ update_rule() {
   echo "${name} 已更新。"
 }
 
+is_enabled() {
+  case "$(printf "%s" "${1:-0}" | tr 'A-Z' 'a-z')" in
+    0|false|off|no|disable|disabled|关|关闭|'') return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
 mkdir -p "$RULE_DIR"
 update_rule geosite-cn "$GEOSITE_CN_URL"
 update_rule geoip-cn "$GEOIP_CN_URL"
-echo "国内分流规则检查完成：$RULE_DIR"
+if is_enabled "$ADBLOCK_ENABLE"; then
+  update_rule geosite-category-ads-all "$GEOSITE_ADS_URL"
+fi
+if is_enabled "$SCENE_ROUTING_ENABLE"; then
+  update_rule geosite-openai "$GEOSITE_OPENAI_URL"
+  update_rule geosite-youtube "$GEOSITE_YOUTUBE_URL"
+  update_rule geosite-netflix "$GEOSITE_NETFLIX_URL"
+fi
+echo "分流规则检查完成：$RULE_DIR"

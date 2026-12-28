@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Shared region/scene routing definitions, per-device policy helpers, and route evaluation."""
+import ipaddress
+import json
+import re
+from pathlib import Path
+
+
+REGION_DEFINITIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("🇭🇰 香港", re.compile(r"(?:香港|深港|港|\bHK\b|Hong\s*Kong|🇭🇰)", re.IGNORECASE)),
+    ("🇸🇬 新加坡", re.compile(r"(?:新加坡|狮城|坡|\bSG\b|Singapore|🇸🇬)", re.IGNORECASE)),
+    ("🇯🇵 日本", re.compile(r"(?:日本|东京|大阪|埼玉|\bJP\b|Japan|🇯🇵)", re.IGNORECASE)),
+    ("🇺🇸 美国", re.compile(r"(?:美国|洛杉矶|圣何塞|西雅图|纽约|达拉斯|芝加哥|\bUSA?\b|United\s*States|🇺🇸)", re.IGNORECASE)),
+)
+
+AI_GROUP_NAME = "🤖 AI 服务"
+STREAM_GROUP_NAME = "🎬 海外流媒体"
+AI_PREFERRED_REGIONS = ("🇺🇸 美国", "🇸🇬 新加坡", "🇯🇵 日本")
+STREAM_PREFERRED_REGIONS = ("🇭🇰 香港", "🇸🇬 新加坡", "🇯🇵 日本", "🇺🇸 美国")
+
+AI_DOMAINS = (
+    "openai.com",
+    "chatgpt.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "anthropic.com",
+    "claude.ai",
+    "gemini.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "aisandbox-pa.googleapis.com",
+    "antigravity.google",
+    "cloudcode-pa.googleapis.com",
+    "daily-cloudcode-pa.sandbox.googleapis.com",
+    "perplexity.ai",
+    "cursor.sh",
+    "cursor.com",
+    "grok.com",
+    "x.ai",
+    "copilot.microsoft.com",
+)
+
+STREAM_DOMAINS = (
+    "youtube.com",
+    "googlevideo.com",
+    "ytimg.com",
+    "youtu.be",
+    "netflix.com",
+    "nflxvideo.net",
+    "nflximg.net",
+    "nflxso.net",
+    "disneyplus.com",
+    "tiktok.com",
+    "spotify.com",
+)
+
+PRIVATE_CIDRS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("100.64.0.0/10"),
+)
+
+
+def is_flag_enabled(values: dict[str, str], key: str, default: bool = False) -> bool:
+    raw = str(values.get(key, "")).strip().lower()
+    if not raw:
+        return default
+    return raw not in {"0", "false", "off", "no", "disable", "disabled", "关", "关闭"}
+
+
+def classify_region_nodes(node_names: list[str]) -> list[tuple[str, list[str]]]:
+    buckets: list[tuple[str, list[str]]] = []
+    for label, pattern in REGION_DEFINITIONS:
+        matched = [name for name in node_names if pattern.search(name)]
+        if matched:
+            buckets.append((label, matched))
+    return buckets
+
+
+def preferred_group_candidates(
+    preferred_order: tuple[str, ...],
+    available_regions: list[str],
+    fallback_targets: list[str],
+) -> list[str]:
+    candidates = [region for region in preferred_order if region in available_regions]
+    for target in fallback_targets:
+        if target not in candidates:
+            candidates.append(target)
+    return candidates
+
+
+def normalize_device_key(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("设备 IP 不能为空")
+    net = ipaddress.ip_network(text, strict=False)
+    if net.version != 4:
+        raise ValueError("仅支持 IPv4 地址或网段")
+    if net.prefixlen == 32:
+        return str(net.network_address)
+    return str(net)
+
+
+def key_as_cidr(key: str) -> str:
+    net = ipaddress.ip_network(key, strict=False)
+    return str(net)
+
+
+def normalize_device_policies(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for k, v in raw.items():
+        try:
+            key = normalize_device_key(str(k))
+        except ValueError:
+            continue
+        val = str(v or "").strip()
+        if not val or val.lower() == "default":
+            continue
+        if val.lower() in {"direct", "proxy"}:
+            cleaned[key] = val.lower()
+        elif val.startswith("group:") and len(val) > 6:
+            group_name = val[6:].strip()
+            if group_name and len(group_name) <= 80 and "\n" not in group_name and "," not in group_name:
+                cleaned[key] = f"group:{group_name}"
+    return cleaned
+
+
+def load_device_policies(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("policies"), dict):
+        data = data["policies"]
+    return normalize_device_policies(data)
+
+
+def resolve_device_target(policy: str, valid_groups: set[str], proxy_target: str, direct_target: str) -> str:
+    if policy == "direct":
+        return direct_target
+    if policy == "proxy":
+        return proxy_target
+    if policy.startswith("group:"):
+        group_name = policy[6:].strip()
+        if group_name in valid_groups:
+            return group_name
+    return proxy_target
+
+
+def match_domain_suffix(domain: str, patterns: list[str] | tuple[str, ...]) -> str:
+    host = str(domain or "").strip().lower().rstrip(".")
+    for pat in patterns:
+        norm = str(pat or "").strip().lower().lstrip("*.").rstrip(".")
+        if norm and (host == norm or host.endswith(f".{norm}")):
+            return norm
+    return ""
+
+
+def is_private_ip(addr_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(addr_str)
+    except ValueError:
+        return False
+    return any(addr in net for net in PRIVATE_CIDRS)
+
+
+def ip_matches_cidr(addr_str: str, cidrs: list[str]) -> str:
+    try:
+        addr = ipaddress.ip_address(addr_str)
+    except ValueError:
+        return ""
+    for raw in cidrs:
+        try:
+            net = ipaddress.ip_network(raw, strict=False)
+            if addr in net:
+                return str(net)
+        except ValueError:
+            continue
+    return ""
+
+
+def evaluate_domain_route(
+    target: str,
+    proxy_mode: str,
+    custom_rules: dict[str, list[str]],
+    device_policies: dict[str, str],
+    values: dict[str, str],
+    source_ip: str = "",
+    resolved_ips: list[str] | None = None,
+    cn_matched_ips: set[str] | None = None,
+    cn_domain_matched: bool = False,
+    adblock_matched: bool = False,
+) -> dict[str, str]:
+    ips_to_check = list(resolved_ips or [])
+    is_ip_target = False
+    try:
+        ipaddress.ip_address(target)
+        is_ip_target = True
+        if target not in ips_to_check:
+            ips_to_check.insert(0, target)
+    except ValueError:
+        pass
+
+    if proxy_mode == "direct":
+        return {"rule": "全局运行模式：直连", "target": "DIRECT", "policy": "direct", "reason": "当前内核处于直连模式，所有流量直接放行"}
+
+    for ip in ips_to_check:
+        if is_private_ip(ip):
+            return {"rule": f"IP-CIDR,{ip} (内网/保留段)", "target": "DIRECT", "policy": "direct", "reason": "私网/保留地址强制直连"}
+
+    if source_ip:
+        matched_dev = ""
+        matched_pol = ""
+        try:
+            src_addr = ipaddress.ip_address(source_ip.strip())
+            for key, pol in device_policies.items():
+                if src_addr in ipaddress.ip_network(key, strict=False):
+                    matched_dev = key
+                    matched_pol = pol
+                    break
+        except ValueError:
+            pass
+        if matched_pol:
+            tgt = "DIRECT" if matched_pol == "direct" else ("PROXY" if matched_pol == "proxy" else matched_pol[6:])
+            return {
+                "rule": f"设备策略 SRC-IP-CIDR ({matched_dev})",
+                "target": tgt,
+                "policy": "direct" if tgt == "DIRECT" else "proxy",
+                "reason": f"源设备 {source_ip} 命中专属策略 -> {tgt}",
+            }
+
+    if not is_ip_target:
+        hit = match_domain_suffix(target, custom_rules.get("proxyDomains", []))
+        if hit:
+            return {"rule": f"自定义代理域名 ({hit})", "target": "PROXY", "policy": "proxy", "reason": "命中用户自定义强制代理规则"}
+    for ip in ips_to_check:
+        hit = ip_matches_cidr(ip, custom_rules.get("proxyIps", []))
+        if hit:
+            return {"rule": f"自定义代理 IP ({hit})", "target": "PROXY", "policy": "proxy", "reason": "目标 IP 命中强制代理规则"}
+
+    if not is_ip_target:
+        hit = match_domain_suffix(target, custom_rules.get("directDomains", []))
+        if hit:
+            return {"rule": f"自定义直连域名 ({hit})", "target": "DIRECT", "policy": "direct", "reason": "命中用户自定义直连规则"}
+    for ip in ips_to_check:
+        hit = ip_matches_cidr(ip, custom_rules.get("directIps", []))
+        if hit:
+            return {"rule": f"自定义直连 IP ({hit})", "target": "DIRECT", "policy": "direct", "reason": "目标 IP 命中自定义直连规则"}
+
+    if proxy_mode == "global":
+        return {"rule": "全局运行模式：全局", "target": "PROXY", "policy": "proxy", "reason": "当前内核处于全局代理模式，除内网/自定义规则外全走代理"}
+
+    if not is_ip_target and adblock_matched and is_flag_enabled(values, "ADBLOCK_ENABLE", False):
+        return {"rule": "GEOSITE,category-ads-all", "target": "REJECT", "policy": "direct", "reason": "命中广告与追踪拦截规则集，连接将被阻断"}
+
+    if not is_ip_target and is_flag_enabled(values, "SCENE_ROUTING_ENABLE", True):
+        hit = match_domain_suffix(target, AI_DOMAINS)
+        if hit:
+            return {"rule": f"AI 场景规则 ({hit})", "target": AI_GROUP_NAME, "policy": "proxy", "reason": "命中 AI 服务专属分组，优先走美/新/日节点避免风控"}
+        hit = match_domain_suffix(target, STREAM_DOMAINS)
+        if hit:
+            return {"rule": f"流媒体场景规则 ({hit})", "target": STREAM_GROUP_NAME, "policy": "proxy", "reason": "命中海外流媒体分组"}
+
+    if not is_ip_target and (
+        cn_domain_matched
+        or match_domain_suffix(target, ("cn", "qq.com", "weixin.qq.com", "servicewechat.com", "wechat.com", "weixinbridge.com", "alipay.com", "taobao.com", "jd.com", "bilibili.com", "douyin.com"))
+    ):
+        return {"rule": "GEOSITE,CN (国内域名库)", "target": "DIRECT", "policy": "direct", "reason": "属于国内直连规则集范围"}
+
+    if cn_matched_ips:
+        return {"rule": f"GEOIP,CN ({', '.join(sorted(cn_matched_ips))})", "target": "DIRECT", "policy": "direct", "reason": "解析出的 IP 属于国内段，直连放行"}
+
+    return {"rule": "MATCH (兜底规则)", "target": "PROXY", "policy": "proxy", "reason": "未命中直连规则，由兜底策略走代理出口"}
