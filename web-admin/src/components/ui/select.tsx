@@ -30,7 +30,6 @@ function markSelectOpen(open: boolean) {
 function Select({ onOpenChange, ...props }: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Root>) {
   return (
     <SelectPrimitive.Root
-      modal={false}
       onOpenChange={(open) => {
         markSelectOpen(open);
         onOpenChange?.(open);
@@ -73,7 +72,7 @@ function SelectContent({ className, children, position = "popper", ...props }: R
         position={position}
         {...props}
       >
-        <SelectPrimitive.Viewport className={cn("p-1", position === "popper" && "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)]")}>{children}</SelectPrimitive.Viewport>
+        <SelectPrimitive.Viewport className={cn("p-1", position === "popper" && "max-h-[min(var(--radix-select-content-available-height,352px),352px)] w-full min-w-[var(--radix-select-trigger-width)] overflow-y-auto")}>{children}</SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
