@@ -11,6 +11,7 @@ from routing_rules import (
     AI_DOMAINS,
     AI_GROUP_NAME,
     AI_PREFERRED_REGIONS,
+    GOOGLE_PLAY_PROXY_DOMAINS,
     REGION_DEFINITIONS,
     STREAM_DOMAINS,
     STREAM_GROUP_NAME,
@@ -385,6 +386,9 @@ def apply_extra_rules(
         route_additions.append({"rule_set": "geosite-category-ads-all", "outbound": "block"})
 
     dns_additions: list[dict] = []
+    if GOOGLE_PLAY_PROXY_DOMAINS:
+        route_additions.append({"domain": list(GOOGLE_PLAY_PROXY_DOMAINS), "outbound": "proxy"})
+        dns_additions.append({"domain": list(GOOGLE_PLAY_PROXY_DOMAINS), "server": "remote"})
     if is_flag_enabled(values, "SCENE_ROUTING_ENABLE", True):
         ai_sets = [tag for tag in ("geosite-openai",) if ensure_local_ruleset(tag)]
         stream_sets = [tag for tag in ("geosite-youtube", "geosite-netflix") if ensure_local_ruleset(tag)]

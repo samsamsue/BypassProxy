@@ -10,6 +10,8 @@ from routing_rules import (
     AI_DOMAINS,
     AI_GROUP_NAME,
     AI_PREFERRED_REGIONS,
+    GOOGLE_PLAY_CN_GGC_PATTERN,
+    GOOGLE_PLAY_PROXY_DOMAINS,
     REGION_DEFINITIONS,
     STREAM_DOMAINS,
     STREAM_GROUP_NAME,
@@ -312,6 +314,8 @@ def main() -> None:
     for domain in custom_rules["proxyDomains"]:
         if domain != "localhost" and not normalize_ip(domain):
             nameserver_policy[f"+.{domain}"] = remote_doh
+    for domain in GOOGLE_PLAY_PROXY_DOMAINS:
+        nameserver_policy[domain] = remote_doh
     nameserver_policy["geosite:cn,private"] = domestic_dns
     nameserver_policy[
         "+.cn,+.qq.com,+.weixin.qq.com,+.servicewechat.com,+.wechat.com,"
@@ -450,6 +454,13 @@ def main() -> None:
             *build_rules(custom_rules),
             *adblock_rules,
             *scene_rules,
+            *(
+                [f"AND,((DOMAIN,{domain}),(NETWORK,udp),(DST-PORT,443)),REJECT" for domain in GOOGLE_PLAY_PROXY_DOMAINS]
+                if block_quic_enabled
+                else []
+            ),
+            *(f"DOMAIN,{domain},PROXY" for domain in GOOGLE_PLAY_PROXY_DOMAINS),
+            f"DOMAIN-REGEX,{GOOGLE_PLAY_CN_GGC_PATTERN},DIRECT",
             "GEOSITE,CN,DIRECT",
             "GEOIP,CN,DIRECT,no-resolve",
             *(["AND,((NETWORK,udp),(DST-PORT,443)),REJECT"] if block_quic_enabled else []),

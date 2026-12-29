@@ -88,6 +88,17 @@ STREAM_DOMAINS = (
     "spotify.com",
 )
 
+# Google Play / GMS mainland endpoint: if routed DIRECT via GEOSITE,CN, Google assigns
+# China ISP GGC nodes (e.g. Guangdong Telecom sn-j5o*) where several mirror IPs time out,
+# causing multi-split APK downloads to stall near completion. Routing it through PROXY lets
+# Google assign healthy overseas CDN nodes instead.
+GOOGLE_PLAY_PROXY_DOMAINS = ("services.googleapis.cn",)
+
+# Google Play mainland China GGC cache servers (Beijing 2x3 / Shanghai ni5 / Guangzhou j5o).
+# Kept as a DIRECT safety net in case any cached download URL still points to a domestic GGC node.
+GOOGLE_PLAY_CN_GGC_PATTERN = r"^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)[a-z0-9-]+\.xn--ngstr-lra8j\.com$"
+GOOGLE_PLAY_CN_GGC_RE = re.compile(GOOGLE_PLAY_CN_GGC_PATTERN, re.IGNORECASE)
+
 PRIVATE_CIDRS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("192.168.0.0/16"),
@@ -326,6 +337,24 @@ def evaluate_domain_route(
         hit = match_domain_suffix(target, STREAM_DOMAINS)
         if hit:
             return {"rule": f"流媒体场景规则 ({hit})", "target": STREAM_GROUP_NAME, "policy": "proxy", "reason": "命中海外流媒体分组"}
+
+    if not is_ip_target:
+        hit = match_domain_suffix(target, GOOGLE_PLAY_PROXY_DOMAINS)
+        if hit:
+            return {
+                "rule": f"Google Play 调度域名 ({hit})",
+                "target": "PROXY",
+                "policy": "proxy",
+                "reason": "避免 Google Play 调度到存在失联节点的国内运营商 GGC，改走代理分配海外稳定节点",
+            }
+
+    if not is_ip_target and GOOGLE_PLAY_CN_GGC_RE.match(target.strip().rstrip(".")):
+        return {
+            "rule": "Google Play 国内 GGC 缓存节点",
+            "target": "DIRECT",
+            "policy": "direct",
+            "reason": "命中 Google Play 中国大陆运营商 GGC 下载节点（北京/上海/广州），直连下载避免海外代理回连超时",
+        }
 
     if not is_ip_target and (
         cn_domain_matched
